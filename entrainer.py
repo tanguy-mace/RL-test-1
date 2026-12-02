@@ -191,6 +191,20 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
         _, nom_phase = calculer_phase_curriculum(prog)
 
         if phase != self.derniere_phase_annoncee:
+            if self.derniere_phase_annoncee > 0 and self.actor_ref is not None:
+                # Archive un snapshot dédié à la fin de chaque tranche de 20 % (1 h sur 5 h)
+                archive = config.DOSSIER_EXPORTS / f"model_phase_{self.derniere_phase_annoncee}.pt"
+                sauvegarder_modele(
+                    self.actor_ref,
+                    chemin=archive,
+                    infos={
+                        "etiquette": f"Fin Phase {self.derniere_phase_annoncee}/5",
+                        "phase": self.derniere_phase_annoncee,
+                        "timesteps": self.derniers_steps,
+                        "minutes_ecoulees": round(ecoule / 60.0, 2),
+                    },
+                )
+                print(f"  [Archive] Snapshot sauvegardé -> {archive.name}", flush=True)
             self.derniere_phase_annoncee = phase
             _ecrire_etat_curriculum(prog, phase, nom_phase, self.derniers_steps)
             print(f"\n=== TRANSITION CURRICULUM -> {nom_phase} ===", flush=True)
@@ -282,7 +296,7 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
             run_name=run_name,
             run_suffix="",
             timesteps_per_iteration=config.TIMESTEPS_PAR_ITERATION,
-            save_every_ts=2_000_000,
+            save_every_ts=config.SAVE_CHECKPOINT_EVERY_TS,
             learner_config=PPOLearnerConfigModel(
                 n_epochs=config.EPOCHS_PPO,
                 batch_size=config.BATCH_SIZE,
@@ -305,10 +319,10 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
 
     print(
         f"=== RL-test-1 | 1v1 Self-Play + Curriculum 5 × 20 % ===\n"
-        f"  Durée      : {duree_minutes:.1f} min (soit {duree_minutes / 5.0:.1f} min par phase)\n"
+        f"  Durée      : {duree_minutes / 60.0:.2f} h ({duree_minutes:.1f} min -> {duree_minutes / 5.0:.1f} min / {duree_minutes / 300.0:.2f} h par phase de 20 %)\n"
         f"  Arènes     : {nb_arenes} matchs 1v1 en parallèle ({nb_arenes * 2} voitures) | Device : {device_str}\n"
         f"  Réseau MLP : 94 -> {' -> '.join(map(str, config.COUCHES_CACHEES))} -> 90\n"
-        f"  Export 3D  : {config.CHEMIN_MODELE}\n",
+        f"  Export 3D  : {config.CHEMIN_MODELE} (toutes les {config.EXPORT_TOUTES_LES_MINUTES:.1f} min + archive par phase)\n",
         flush=True,
     )
 
@@ -333,20 +347,22 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="RL-test-1 — 1v1 Self-Play progressif en 5 phases")
+    parser = argparse.ArgumentParser(description="RL-test-1 — 1v1 Self-Play progressif 5 h (5 × 1 h)")
     parser.add_argument("--n-proc", type=int, default=config.NB_ARENES_DEFAUT, help="Arènes 1v1 en parallèle")
-    parser.add_argument("--minutes", type=float, default=config.DUREE_MINUTES_DEFAUT, help="Durée totale (minutes)")
-    parser.add_argument("--run-name", type=str, default="rl_test_1", help="Nom de la session")
+    parser.add_argument("--minutes", type=float, default=config.DUREE_MINUTES_DEFAUT, help="Durée totale en minutes (défaut: 300 = 5h)")
+    parser.add_argument("--heures", type=float, default=None, help="Durée totale en heures (remplace --minutes si renseigné)")
+    parser.add_argument("--run-name", type=str, default="rl_test_1_5h", help="Nom de la session")
     parser.add_argument("--phase", type=int, default=None, choices=[1, 2, 3, 4, 5], help="Force une phase fixe (debug)")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    duree_minutes = args.heures * 60.0 if args.heures is not None else args.minutes
     config.DOSSIER_EXPORTS.mkdir(parents=True, exist_ok=True)
     entrainer(
         nb_arenes=args.n_proc,
-        duree_minutes=args.minutes,
+        duree_minutes=duree_minutes,
         run_name=args.run_name,
         phase_forcee=args.phase,
     )

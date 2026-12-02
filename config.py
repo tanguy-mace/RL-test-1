@@ -14,13 +14,16 @@ CHEMIN_HISTORIQUE = DOSSIER_EXPORTS / "historique_entrainement.json"
 DOSSIER_CHECKPOINTS = DOSSIER_PROJET / "checkpoints"
 DOSSIER_LOGS = DOSSIER_PROJET / "runs"
 
-# --- Paramètres 1v1 & Simulation ---
-DUREE_MINUTES_DEFAUT = 60.0
+# --- Paramètres 1v1 & Simulation (5 h totales = 1 h par phase de 20 %) ---
+NB_PHASES = 5
+DUREE_PAR_PHASE_MINUTES = 60.0   # 1 h d'entraînement par tranche de 20 %
+DUREE_MINUTES_DEFAUT = NB_PHASES * DUREE_PAR_PHASE_MINUTES  # 300.0 min = 5 h 00
 NB_ARENES_DEFAUT = 12
 TICK_SKIP = 8                    # 120 Hz / 8 = 15 décisions/sec
 TIMEOUT_SANS_TOUCHE_SEC = 12.0   # Reset si aucun contact balle pendant 12 s
 TIMEOUT_MATCH_SEC = 90.0         # Durée max d'une séquence 1v1 avant reset
-EXPORT_TOUTES_LES_MINUTES = 2.5  # Sauvegarde modèle + éval 1v1 régulière
+EXPORT_TOUTES_LES_MINUTES = 5.0  # Sauvegarde modèle + éval 1v1 toutes les 5 min (12 pts/heure)
+SAVE_CHECKPOINT_EVERY_TS = 10_000_000  # Checkpoint PPO complet toutes les 10 M steps
 
 # --- Réseau PyTorch & Hyperparamètres PPO ---
 COUCHES_CACHEES = (512, 512, 256)  # Capacité adaptée au 1v1 + mécanique aérienne/freestyle
@@ -32,14 +35,14 @@ NB_MINIBATCHES = 6
 EPOCHS_PPO = 3
 TAILLE_BUFFER = 180_000
 
-# --- Seuils du Curriculum Progressif (5 phases exactes de 20 % chacune) ---
+# --- Seuils du Curriculum Progressif (5 phases exactes de 20 % = 1 h chacune sur 5 h) ---
 # Progression p = temps_ecoule / duree_totale in [0.0, 1.0]
 PHASES_CURRICULUM = (
-    (0.00, 0.20, 1, "Phase 1/5 (0-20%) : Marquer & défendre"),
-    (0.20, 0.40, 2, "Phase 2/5 (20-40%) : + Vitesse du but & Air time offensif"),
-    (0.40, 0.60, 3, "Phase 3/5 (40-60%) : + Rotations & Touches aériennes"),
-    (0.60, 0.80, 4, "Phase 4/5 (60-80%) : + Flip Resets"),
-    (0.80, 1.01, 5, "Phase 5/5 (80-100%) : + Multi-axes aériens (Pitch/Yaw/Roll)"),
+    (0.00, 0.20, 1, "Phase 1/5 (0-20% | 0h-1h) : Marquer & défendre"),
+    (0.20, 0.40, 2, "Phase 2/5 (20-40% | 1h-2h) : + Vitesse du but & Air time offensif"),
+    (0.40, 0.60, 3, "Phase 3/5 (40-60% | 2h-3h) : + Rotations & Touches aériennes"),
+    (0.60, 0.80, 4, "Phase 4/5 (60-80% | 3h-4h) : + Flip Resets"),
+    (0.80, 1.01, 5, "Phase 5/5 (80-100% | 4h-5h) : + Multi-axes aériens (Pitch/Yaw/Roll)"),
 )
 
 # --- Paramètres physiques de détection d'action offensive & mécanique ---

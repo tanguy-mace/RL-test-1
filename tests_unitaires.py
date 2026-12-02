@@ -36,6 +36,9 @@ def _marquer_but_bleu(st, vy: float = 1000.0) -> None:
 
 
 def test_curriculum_5_tranches_de_20_pourcent():
+    assert config.NB_PHASES == 5
+    assert config.DUREE_PAR_PHASE_MINUTES == 60.0
+    assert config.DUREE_MINUTES_DEFAUT == 300.0
     assert calculer_phase_curriculum(0.00)[0] == 1
     assert calculer_phase_curriculum(0.199)[0] == 1
     assert calculer_phase_curriculum(0.20)[0] == 2
