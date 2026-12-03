@@ -9,4 +9,6 @@ wandb/
 exports/*.pt
 exports/*.pt.tmp
 exports/*.onnx
+exports/*.json
+shmem_flinks/
 !exports/.gitkeep

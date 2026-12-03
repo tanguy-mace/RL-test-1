@@ -264,11 +264,12 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
             if a_touche:
                 r += shaping["touche_base"]
 
-            # Économie de boost (ramassage des pads) + rythme rapide / supersonic
+            # Économie de boost (toutes phases 1 à 5) : récompense proportionnelle au boost obtenu (hors respawn démo)
             cur_boost = float(car.boost_amount)
+            was_demoed = self._prev_demoed.get(ag, False)
             gain_boost = max(0.0, cur_boost - self._prev_boost.get(ag, cur_boost))
             self._prev_boost[ag] = cur_boost
-            if gain_boost > 1.0:
+            if (not car.is_demoed) and (not was_demoed) and gain_boost > 1e-4:
                 r += shaping["boost_ramasse"] * (gain_boost / 100.0)
             if car.is_supersonic and vit_vers_balle > 0.0:
                 r += shaping["rythme_supersonic"]

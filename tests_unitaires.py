@@ -148,6 +148,72 @@ def test_phase1_but_defense_boost_et_save():
         env.close()
 
 
+def test_recompense_boost_proportionnelle_toutes_phases_et_anti_demo():
+    env = creer_environnement(render=False, phase_forcee=1)
+    try:
+        st, agents = _reset_etat_base(env)
+        blue_id = [a for a in agents if st.cars[a].team_num == common_values.BLUE_TEAM][0]
+        poids = config.POIDS_SHAPING["boost_ramasse"]
+        recompenses_par_phase = []
+
+        for phase in (1, 2, 3, 4, 5):
+            rf = MaRecompense(dt_step=0.1, phase_forcee=phase)
+            st.goal_scored = False
+            st.ball.position = np.array([0.0, -1000.0, 93.15], dtype=np.float32)
+            st.ball.linear_velocity = np.zeros(3, dtype=np.float32)
+            cb = st.cars[blue_id]
+            cb.physics.position = np.array([0.0, -3000.0, 17.0], dtype=np.float32)
+            cb.physics.linear_velocity = np.zeros(3, dtype=np.float32)
+            cb.physics.angular_velocity = np.zeros(3, dtype=np.float32)
+            cb.wheels_with_contact = (True, True, True, True)
+            cb.ball_touches = 0
+            cb.demo_respawn_timer = 0.0
+            cb.boost_amount = 20.0
+            _invalider_caches(st)
+            rf.reset(agents, st, {})
+
+            # Petit pad (+12 boost)
+            cb.boost_amount = 32.0
+            r_small = rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})[blue_id]
+            assert abs(r_small - poids * 0.12) < 1e-5
+
+            # Consommation de boost (32 -> 0) : aucune récompense
+            cb.boost_amount = 0.0
+            r_drop = rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})[blue_id]
+            assert abs(r_drop) < 1e-5
+
+            # Gros pad (0 -> 100 boost) : strictement proportionnel
+            cb.boost_amount = 100.0
+            r_big = rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})[blue_id]
+            assert abs(r_big - poids * 1.00) < 1e-5
+            assert abs((r_big / r_small) - (100.0 / 12.0)) < 1e-4
+
+            # Gain partiel (99.5 -> 100) : strictement proportionnel sans seuil arbitraire
+            cb.boost_amount = 99.5
+            rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})
+            cb.boost_amount = 100.0
+            r_tiny = rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})[blue_id]
+            assert abs(r_tiny - poids * 0.005) < 1e-5
+
+            # Anti-exploit : respawn après démolition (0 -> 33.3) ne doit PAS rapporter de boost
+            cb.demo_respawn_timer = 3.0
+            cb.boost_amount = 0.0
+            rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})
+            cb.demo_respawn_timer = 0.0
+            cb.boost_amount = 33.3
+            r_respawn = rf.get_rewards(agents, st, {a: False for a in agents}, {a: False for a in agents}, {})[blue_id]
+            assert abs(r_respawn) < 1e-5
+
+            recompenses_par_phase.append((r_small, r_big))
+
+        # Identique dans toutes les phases 1 à 5
+        for r_s, r_b in recompenses_par_phase:
+            assert abs(r_s - recompenses_par_phase[0][0]) < 1e-6
+            assert abs(r_b - recompenses_par_phase[0][1]) < 1e-6
+    finally:
+        env.close()
+
+
 def test_phase2_vitesse_but_et_air_time_offensif():
     env = creer_environnement(render=False, phase_forcee=2)
     try:

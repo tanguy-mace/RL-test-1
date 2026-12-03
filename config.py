@@ -81,7 +81,7 @@ POIDS_SHAPING = {
     "approcher_balle": 0.03,          # Signé (+ vers la balle, - en s'éloignant)
     "touche_base": 0.35,              # Contact balle
     "vitesse_balle_vers_cage": 0.45,  # Signé (+ vers cage adverse, - vers sa propre cage)
-    "boost_ramasse": 0.65,            # Récompense proportionnelle au boost récupéré (pads)
+    "boost_ramasse": 1.00,            # Toutes phases : proportionnel au boost obtenu (+0.12 petit pad / +1.00 gros pad)
     "rythme_supersonic": 0.025,       # Légère prime de rythme quand la voiture est rapide / supersonic
     "arret_save": 4.0,                # Bonus défensif lorsqu'on dégage une balle dangereuse devant sa cage
     "demo_adverse": 2.5,              # Démolition tactique (ex. air-dribble bump)
