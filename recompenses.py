@@ -1,16 +1,12 @@
-"""Système de récompense progressif en 5 phases (5 × 20 %) pour le 1v1 Self-Play.
+"""Système de récompense progressif v2 en 5 phases (5 × 20 %) avec transitions douces & fondamentaux SSL.
 
-Phases cumulatives synchronisées entre tous les workers via l'horloge du curriculum :
-  - Phase 1 (0-20 %)   : Marquer et éviter d'encaisser (+ léger guidage de base 1v1).
-  - Phase 2 (20-40 %)  : + Vitesse d'entrée de la balle dans les cages + temps voiture & balle
-                           en l'air sur une action offensive.
-  - Phase 3 (40-60 %)  : + Nombre de rotations (tours 360°) et de touches de balle dans les airs
-                           sur une action offensive.
-  - Phase 4 (60-80 %)  : + Nombre de flip resets (détection physique 4 roues sur la balle en l'air).
-  - Phase 5 (80-100 %) : + Nombre d'axes de rotation distincts mobilisés en aérienne (Pitch/Yaw/Roll).
-
-Dans TOUTES les phases, les récompenses de style / mécanique sont volontairement modestes hors but
-et MASSIVEMENT amplifiées (`BONUS_CONVERSION_BUT`) lorsque l'action offensive occasionne un BUT.
+Améliorations clés par rapport à v1 :
+  - Rampe douce (`facteur_phase` 0 -> 1 sur 5 % de progression) pour éviter tout choc du Critique PPO.
+  - Fondamentaux 1v1 compétitifs : économie de boost, rythme supersonic, arrêts défensifs (saves) et démos.
+  - Pont continu de gradient vers le jeu aérien (`hauteur_touche_offensive`) pour briser le gouffre d'exploration.
+  - Toutes les mécaniques des phases 2 à 5 (vitesse but, air time offensif, rotations 360°, touches aériennes,
+    flip resets physiques, axes distincts Pitch/Yaw/Roll) restent modestes hors but et sont MASSIVEMENT
+    récompensées (`BONUS_CONVERSION_BUT`) si l'action offensive occasionne un BUT.
 """
 
 from __future__ import annotations
@@ -51,24 +47,30 @@ def calculer_phase_curriculum(progression: float) -> Tuple[int, str]:
     return num, nom
 
 
-def lire_progression_courante(phase_forcee: Optional[int] = None) -> Tuple[float, int]:
-    """Lit la progression [0..1] et la phase active [1..5] de manière quasi-instantanée.
+def facteur_activation_phase(progression: float, numero_phase: int, phase_forcee: Optional[int] = None) -> float:
+    """Retourne un facteur doux dans `[0.0, 1.0]` pour activer progressivement la phase `numero_phase`."""
+    if phase_forcee is not None:
+        return 1.0 if phase_forcee >= numero_phase else 0.0
+    if numero_phase <= 1:
+        return 1.0
+    seuil = (numero_phase - 1) * 0.20
+    if progression < seuil:
+        return 0.0
+    rampe = max(1e-4, float(config.RAMPE_TRANSITION))
+    return float(min(1.0, (progression - seuil) / rampe))
 
-    Priorité :
-      1. `phase_forcee` passée au constructeur (tests unitaires ou entraînement ciblé)
-      2. Variable d'environnement `RL_CURRICULUM_FORCE_PHASE`
-      3. Horloge partagée `RL_CURRICULUM_START_TS` + `RL_CURRICULUM_DURATION_SEC` (0 latence IPC)
-      4. Fichier `exports/curriculum_state.json` en dernier recours
-    """
+
+def lire_progression_courante(phase_forcee: Optional[int] = None) -> Tuple[float, int]:
+    """Lit la progression [0..1] et la phase active [1..5] avec latence quasi nulle."""
     if phase_forcee is not None:
         num = max(1, min(5, int(phase_forcee)))
-        return (num - 1) * 0.20 + 0.10, num
+        return (num - 1) * 0.20 + 0.15, num
 
     env_force = os.environ.get("RL_CURRICULUM_FORCE_PHASE")
     if env_force:
         try:
             num = max(1, min(5, int(env_force)))
-            return (num - 1) * 0.20 + 0.10, num
+            return (num - 1) * 0.20 + 0.15, num
         except ValueError:
             pass
 
@@ -98,7 +100,7 @@ def lire_progression_courante(phase_forcee: Optional[int] = None) -> Tuple[float
 
 @dataclass
 class ActionOffensiveTracker:
-    """Mémoire d'une action offensive en cours pour un joueur (réinitialisée si perte de balle)."""
+    """Mémoire d'une action offensive en cours pour un joueur (réinitialisée si perte de possession)."""
 
     temps_depuis_touche: float = 999.0
     temps_air_commun: float = 0.0
@@ -107,7 +109,7 @@ class ActionOffensiveTracker:
     flip_resets: int = 0
     a_flip_reset_en_attente: bool = False
     cooldown_reset: float = 0.0
-    # Cumuls absolus (en radians) sur les 3 axes locaux : pitch, yaw, roll
+    # Cumuls absolus (en radians) sur les 3 axes locaux : [pitch, yaw, roll]
     cumul_axes_rad: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float32))
     nb_axes_debloques: int = 0
 
@@ -127,7 +129,7 @@ class ActionOffensiveTracker:
 
 
 class MaRecompense(RewardFunction[AgentID, GameState, float]):
-    """Récompense progressive en 5 phases (0-20%, 20-40%, 40-60%, 60-80%, 80-100%) pour 1v1 Self-Play."""
+    """Récompense progressive v2 en 5 phases (0-20%, 20-40%, 40-60%, 60-80%, 80-100%)."""
 
     def __init__(
         self,
@@ -139,11 +141,12 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
         self._trackers: Dict[AgentID, ActionOffensiveTracker] = {}
         self._prev_has_flip: Dict[AgentID, bool] = {}
         self._prev_has_jumped: Dict[AgentID, bool] = {}
+        self._prev_boost: Dict[AgentID, float] = {}
+        self._prev_demoed: Dict[AgentID, bool] = {}
         self._prev_vit_balle_vers_cage: Dict[AgentID, float] = {}
-        self._dernier_toucheur: Optional[AgentID] = None
+        self._prev_ball_vy: Dict[AgentID, float] = {}
 
     def _etat_canonique(self, car: Car, state: GameState):
-        """Retourne `(ball_pos, ball_vel, car_phys)` dans le repère où la cage adverse est en `+Y`."""
         if car.team_num == common_values.ORANGE_TEAM:
             return state.inverted_ball.position, state.inverted_ball.linear_velocity, car.inverted_physics
         return state.ball.position, state.ball.linear_velocity, car.physics
@@ -153,7 +156,6 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
         return float(np.dot(ball_vel, dir_cage)) / float(common_values.BALL_MAX_SPEED)
 
     def _est_en_plein_air_hors_surfaces(self, pos: np.ndarray) -> bool:
-        """Vrai uniquement si la voiture est en l'air loin du sol, des murs et du plafond."""
         return (
             float(pos[2]) > 150.0
             and float(pos[2]) < float(common_values.CEILING_Z) - 160.0
@@ -170,14 +172,19 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
         self._trackers = {ag: ActionOffensiveTracker() for ag in agents}
         self._prev_has_flip = {}
         self._prev_has_jumped = {}
+        self._prev_boost = {}
+        self._prev_demoed = {}
         self._prev_vit_balle_vers_cage = {}
-        self._dernier_toucheur = None
+        self._prev_ball_vy = {}
         for ag in agents:
             car = initial_state.cars[ag]
             bp, bv, _ = self._etat_canonique(car, initial_state)
             self._prev_has_flip[ag] = bool(car.has_flip)
             self._prev_has_jumped[ag] = bool(car.has_jumped)
+            self._prev_boost[ag] = float(car.boost_amount)
+            self._prev_demoed[ag] = bool(car.is_demoed)
             self._prev_vit_balle_vers_cage[ag] = self._vit_balle_vers_cage(bp, bv)
+            self._prev_ball_vy[ag] = float(bv[1])
 
     def get_rewards(
         self,
@@ -187,18 +194,27 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
         is_truncated: Dict[AgentID, bool],
         shared_info: Dict[str, Any],
     ) -> Dict[AgentID, float]:
-        _, phase = lire_progression_courante(self.phase_forcee)
+        prog, _ = lire_progression_courante(self.phase_forcee)
+        f2 = facteur_activation_phase(prog, 2, self.phase_forcee)
+        f3 = facteur_activation_phase(prog, 3, self.phase_forcee)
+        f4 = facteur_activation_phase(prog, 4, self.phase_forcee)
+        f5 = facteur_activation_phase(prog, 5, self.phase_forcee)
+
         shaping = config.POIDS_SHAPING
         bonus_but = config.BONUS_CONVERSION_BUT
         dt = self.dt_step
 
-        # Identifie si quelqu'un a touché la balle sur ce step (si l'adversaire touche -> coupe l'action offensive adverse)
+        # Coupe l'action offensive de l'adversaire si un seul joueur reprend la balle
         toucheurs = [ag for ag in agents if state.cars[ag].ball_touches > 0]
         if len(toucheurs) == 1:
-            self._dernier_toucheur = toucheurs[0]
             for ag in agents:
                 if ag != toucheurs[0] and ag in self._trackers:
                     self._trackers[ag].reinitialiser()
+
+        # Détecte les démolitions nouvellement survenues
+        newly_demoed = {
+            ag for ag in agents if state.cars[ag].is_demoed and not self._prev_demoed.get(ag, False)
+        }
 
         rewards: Dict[AgentID, float] = {}
 
@@ -209,7 +225,6 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
             car_pos = phys.position
             car_vel = phys.linear_velocity
 
-            # Horloges de l'action offensive
             tracker.temps_depuis_touche += dt
             if tracker.cooldown_reset > 0.0:
                 tracker.cooldown_reset = max(0.0, tracker.cooldown_reset - dt)
@@ -226,10 +241,13 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
             delta_vit_cage = max(0.0, vit_balle_cage - prev_vit)
             self._prev_vit_balle_vers_cage[ag] = vit_balle_cage
 
-            # Action offensive active : possession récente ou balle dans la moitié offensive à portée
+            prev_vy = self._prev_ball_vy.get(ag, float(bv[1]))
+            cur_vy = float(bv[1])
+            self._prev_ball_vy[ag] = cur_vy
+
             en_attaque = (
-                (tracker.temps_depuis_touche <= config.FENETRE_ACTION_OFFENSIVE_SEC and (float(bp[1]) > -1200.0 or float(bv[1]) > 80.0))
-                or (float(bp[1]) > 0.0 and dist_balle < config.DIST_ACTION_AERIENNE_UU)
+                (tracker.temps_depuis_touche <= config.FENETRE_ACTION_OFFENSIVE_SEC and (float(bp[1]) > -1400.0 or cur_vy > 60.0))
+                or (float(bp[1]) > -200.0 and dist_balle < config.DIST_ACTION_AERIENNE_UU)
             )
             voiture_en_air = (not car.on_ground) and (float(car_pos[2]) >= config.HAUTEUR_AIR_VOITURE_UU)
             balle_en_air = float(bp[2]) >= config.HAUTEUR_AIR_BALLE_UU
@@ -237,7 +255,7 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
             r = 0.0
 
             # =================================================================
-            # PHASE 1 (0% -> 20%) : FONDAMENTAUX 1v1 — MARQUER & DÉFENDRE
+            # PHASE 1 (0-20 %) : FONDAMENTAUX 1v1 COMPÉTITIFS (SSL-READY)
             # =================================================================
             dir_car_balle = _unitaire(bp - car_pos)
             vit_vers_balle = float(np.dot(car_vel, dir_car_balle)) / float(common_values.CAR_MAX_SPEED)
@@ -246,111 +264,118 @@ class MaRecompense(RewardFunction[AgentID, GameState, float]):
             if a_touche:
                 r += shaping["touche_base"]
 
-            # =================================================================
-            # PHASE 2 (20% -> 40%) : + VITESSE DU TIR & AIR TIME OFFENSIF
-            # =================================================================
-            if phase >= 2:
-                if a_touche and delta_vit_cage > 0.0:
-                    r += shaping["impulsion_tir_vers_cage"] * delta_vit_cage
-                if en_attaque and voiture_en_air and balle_en_air and dist_balle <= config.DIST_ACTION_AERIENNE_UU:
-                    tracker.temps_air_commun = min(4.0, tracker.temps_air_commun + dt)
-                    r += shaping["air_time_offensif_par_sec"] * dt
+            # Économie de boost (ramassage des pads) + rythme rapide / supersonic
+            cur_boost = float(car.boost_amount)
+            gain_boost = max(0.0, cur_boost - self._prev_boost.get(ag, cur_boost))
+            self._prev_boost[ag] = cur_boost
+            if gain_boost > 1.0:
+                r += shaping["boost_ramasse"] * (gain_boost / 100.0)
+            if car.is_supersonic and vit_vers_balle > 0.0:
+                r += shaping["rythme_supersonic"]
+
+            # Arrêt défensif (Save) : repousse une balle dangereuse qui fonçait vers sa propre cage
+            if a_touche and float(bp[1]) < -2800.0 and prev_vy < -450.0 and cur_vy > 80.0:
+                r += shaping["arret_save"]
+
+            # Démolition de l'adversaire (permet les bumps / air-dribble bumps tactiques)
+            for other in newly_demoed:
+                if other != ag and state.cars[other].team_num != car.team_num:
+                    r += shaping["demo_adverse"]
 
             # =================================================================
-            # PHASE 3 (40% -> 60%) : + ROTATIONS & TOUCHES AÉRIENNES OFFENSIVES
+            # PHASE 2 (20-40 %) : + VITESSE TIR, HAUTEUR TOUCHE & AIR TIME OFFENSIF
             # =================================================================
-            if phase >= 3 and en_attaque:
+            if f2 > 0.0:
+                if a_touche and delta_vit_cage > 0.0:
+                    r += f2 * shaping["impulsion_tir_vers_cage"] * delta_vit_cage
+                # Pont de gradient continu vers le jeu aérien dès qu'on touche une balle haute en attaque
+                if a_touche and en_attaque and float(bp[2]) > 200.0:
+                    h_norm = min(1.0, float(bp[2]) / float(common_values.CEILING_Z))
+                    r += f2 * shaping["hauteur_touche_offensive"] * h_norm
+                if en_attaque and voiture_en_air and balle_en_air and dist_balle <= config.DIST_ACTION_AERIENNE_UU:
+                    tracker.temps_air_commun = min(4.0, tracker.temps_air_commun + dt)
+                    r += f2 * shaping["air_time_offensif_par_sec"] * dt
+
+            # =================================================================
+            # PHASE 3 (40-60 %) : + ROTATIONS 360° & TOUCHES AÉRIENNES OFFENSIVES
+            # =================================================================
+            if f3 > 0.0 and en_attaque:
                 if a_touche and voiture_en_air and balle_en_air:
                     tracker.touches_air = min(6, tracker.touches_air + 1)
-                    r += shaping["touche_aerienne"]
+                    r += f3 * shaping["touche_aerienne"]
 
                 if voiture_en_air and dist_balle <= config.DIST_ACTION_AERIENNE_UU:
                     w_norm = float(np.linalg.norm(phys.angular_velocity))
                     tours_step = (w_norm * dt) / DEUX_PI
                     if tours_step > 1e-4:
                         tracker.rotations_air_tours = min(5.0, tracker.rotations_air_tours + tours_step)
-                        # On ne récompense la rotation hors-but que si la voiture reste engagée vers la balle
-                        if vit_vers_balle > -0.1:
-                            r += shaping["rotation_aerienne_par_tour"] * tours_step
+                        if vit_vers_balle > -0.15:
+                            r += f3 * shaping["rotation_aerienne_par_tour"] * tours_step
 
             # =================================================================
-            # PHASE 4 (60% -> 80%) : + FLIP RESETS SUR LA BALLE EN L'AIR
+            # PHASE 4 (60-80 %) : + FLIP RESETS PHYSIQUES EN PLEIN AIR
             # =================================================================
             prev_flip = self._prev_has_flip.get(ag, True)
             prev_jumped = self._prev_has_jumped.get(ag, False)
             cur_flip = bool(car.has_flip)
             cur_jumped = bool(car.has_jumped)
 
-            if phase >= 4:
+            if f4 > 0.0:
                 en_air_libre = self._est_en_plein_air_hors_surfaces(car_pos)
-                contact_4_roues_balle = sum(car.wheels_with_contact) >= 4 and dist_balle < 260.0
+                contact_4_roues_balle = sum(car.wheels_with_contact) >= 4 and dist_balle < 265.0
                 regain_flip = (not prev_flip and cur_flip) or (prev_jumped and not cur_jumped and contact_4_roues_balle)
 
-                if en_air_libre and regain_flip and dist_balle < 260.0 and tracker.cooldown_reset <= 0.0:
+                if en_air_libre and regain_flip and dist_balle < 265.0 and tracker.cooldown_reset <= 0.0:
                     tracker.flip_resets = min(4, tracker.flip_resets + 1)
                     tracker.a_flip_reset_en_attente = True
                     tracker.cooldown_reset = config.COOLDOWN_FLIP_RESET_SEC
                     tracker.temps_depuis_touche = 0.0
-                    r += shaping["flip_reset_obtenu"]
+                    r += f4 * shaping["flip_reset_obtenu"]
 
-                # Bonus supplémentaire si le joueur consomme ensuite son flip reset pour frapper la balle
                 if tracker.a_flip_reset_en_attente and car.is_flipping and a_touche:
                     tracker.a_flip_reset_en_attente = False
-                    r += shaping["flip_reset_utilise"]
+                    r += f4 * shaping["flip_reset_utilise"]
 
             self._prev_has_flip[ag] = cur_flip
             self._prev_has_jumped[ag] = cur_jumped
 
             # =================================================================
-            # PHASE 5 (80% -> 100%) : + AXES DE ROTATION DISTINCTS EN AÉRIENNE
+            # PHASE 5 (80-100 %) : + AXES DE ROTATION DISTINCTS EN AÉRIENNE
             # =================================================================
-            if phase >= 5 and en_attaque and voiture_en_air and dist_balle <= config.DIST_ACTION_AERIENNE_UU:
-                # Décomposition dans le repère LOCAL de la voiture : [pitch, yaw, roll]
+            if f5 > 0.0 and en_attaque and voiture_en_air and dist_balle <= config.DIST_ACTION_AERIENNE_UU:
                 w = phys.angular_velocity
-                w_pitch = abs(float(np.dot(w, phys.right)))
-                w_yaw = abs(float(np.dot(w, phys.up)))
-                w_roll = abs(float(np.dot(w, phys.forward)))
-                tracker.cumul_axes_rad[0] += w_pitch * dt
-                tracker.cumul_axes_rad[1] += w_yaw * dt
-                tracker.cumul_axes_rad[2] += w_roll * dt
+                tracker.cumul_axes_rad[0] += abs(float(np.dot(w, phys.right))) * dt    # Pitch
+                tracker.cumul_axes_rad[1] += abs(float(np.dot(w, phys.up))) * dt       # Yaw
+                tracker.cumul_axes_rad[2] += abs(float(np.dot(w, phys.forward))) * dt  # Roll
 
                 axes_actifs = tracker.nb_axes_distincts()
                 if axes_actifs > tracker.nb_axes_debloques:
                     nouveaux = axes_actifs - tracker.nb_axes_debloques
                     tracker.nb_axes_debloques = axes_actifs
                     if axes_actifs >= 2:
-                        r += shaping["axe_supplementaire_debloque"] * float(nouveaux)
+                        r += f5 * shaping["axe_supplementaire_debloque"] * float(nouveaux)
 
             # =================================================================
             # CONCLUSION DE BUT : MULTIPLICATION MASSIVE DE TOUTES LES MÉCANIQUES
             # =================================================================
             if state.goal_scored:
                 if state.scoring_team == car.team_num:
-                    # Base but marqué (Phase 1+)
                     r += shaping["but_marque"]
-
-                    # Phase 2+ : vitesse d'entrée dans les cages + air time offensif converti en but
-                    if phase >= 2:
+                    if f2 > 0.0:
                         vit_entree_norm = min(1.0, float(np.linalg.norm(bv)) / float(common_values.BALL_MAX_SPEED))
-                        r += bonus_but["vitesse_balle_but"] * vit_entree_norm
-                        r += bonus_but["air_time_offensif"] * tracker.temps_air_commun
-
-                    # Phase 3+ : touches aériennes + rotations 360° converties en but
-                    if phase >= 3:
-                        r += bonus_but["touche_aerienne"] * float(tracker.touches_air)
-                        r += bonus_but["rotation_aerienne"] * tracker.rotations_air_tours
-
-                    # Phase 4+ : flip resets convertis en but
-                    if phase >= 4:
-                        r += bonus_but["flip_reset"] * float(tracker.flip_resets)
-
-                    # Phase 5 : nombre d'axes distincts mobilisés en aérienne (1..3) converti en but
-                    if phase >= 5:
-                        r += bonus_but["axe_distinct"] * float(tracker.nb_axes_distincts())
+                        r += f2 * bonus_but["vitesse_balle_but"] * vit_entree_norm
+                        r += f2 * bonus_but["air_time_offensif"] * tracker.temps_air_commun
+                    if f3 > 0.0:
+                        r += f3 * bonus_but["touche_aerienne"] * float(tracker.touches_air)
+                        r += f3 * bonus_but["rotation_aerienne"] * tracker.rotations_air_tours
+                    if f4 > 0.0:
+                        r += f4 * bonus_but["flip_reset"] * float(tracker.flip_resets)
+                    if f5 > 0.0:
+                        r += f5 * bonus_but["axe_distinct"] * float(tracker.nb_axes_distincts())
                 else:
-                    # But encaissé -> forte pénalité dans toutes les phases
                     r += shaping["but_encaisse"]
 
+            self._prev_demoed[ag] = bool(car.is_demoed)
             rewards[ag] = float(r)
 
         return rewards
