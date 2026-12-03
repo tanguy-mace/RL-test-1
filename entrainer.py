@@ -20,6 +20,7 @@ import argparse
 import copy
 import json
 import math
+import shutil
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -375,6 +376,7 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
         self.phase_forcee = phase_forcee
         self.t_debut = time.monotonic()
         self.t_dernier_export = self.t_debut
+        self._premier_export_fait = False
         self.t_dernier_snapshot_pfsp = self.t_debut
         self.derniere_phase_annoncee = 0
         self.derniers_steps = 0
@@ -508,8 +510,10 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
             flush=True,
         )
 
-        if time.monotonic() - self.t_dernier_export >= config.EXPORT_TOUTES_LES_MINUTES * 60.0:
+        delai_export_sec = 60.0 if not self._premier_export_fait else config.EXPORT_TOUTES_LES_MINUTES * 60.0
+        if time.monotonic() - self.t_dernier_export >= delai_export_sec:
             self.t_dernier_export = time.monotonic()
+            self._premier_export_fait = True
             self.exporter("Checkpoint", nb_eval=16)
 
         if ecoule >= self.duree_sec and self.coordinator is not None:
@@ -520,8 +524,33 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
         self._writer.close()
 
 
+def reinitialiser_artefacts_zero() -> None:
+    """Purge tous les anciens modèles, historiques et checkpoints pour garantir un départ 100 % vierge."""
+    config.DOSSIER_EXPORTS.mkdir(parents=True, exist_ok=True)
+    for motif in ("*.pt", "*.pt.tmp", "*.json"):
+        for f in config.DOSSIER_EXPORTS.glob(motif):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    if config.DOSSIER_CHECKPOINTS.exists():
+        for enfant in config.DOSSIER_CHECKPOINTS.iterdir():
+            try:
+                if enfant.is_dir():
+                    shutil.rmtree(enfant)
+                else:
+                    enfant.unlink()
+            except OSError:
+                pass
+    config.CHEMIN_HISTORIQUE.write_text("[]", encoding="utf-8")
+    _, nom_p1 = calculer_phase_curriculum(0.0)
+    _ecrire_etat_curriculum(0.0, 1, nom_p1, 0)
+
+
 def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee: Optional[int] = None) -> None:
-    """Lance RL-test-1 v2 de zéro (ResNet-MLP + PFSP + Drills + 5 × 1 h)."""
+    """Lance RL-test-1 v2 de zéro (purge exports/checkpoints + modèle step 0 immédiat pour le viewer 3D)."""
+    reinitialiser_artefacts_zero()
+
     os.environ["RL_CURRICULUM_START_TS"] = str(time.time())
     os.environ["RL_CURRICULUM_DURATION_SEC"] = str(max(6.0, duree_minutes * 60.0))
     if phase_forcee is not None:
@@ -529,6 +558,7 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
     else:
         os.environ.pop("RL_CURRICULUM_FORCE_PHASE", None)
 
+    seed = int(time.time_ns() % (2**31 - 1))
     device_str = "cuda:0" if torch.cuda.is_available() else "cpu"
     suivi = SuiviCurriculum1v1(duree_minutes=duree_minutes, run_name=run_name, phase_forcee=phase_forcee)
 
@@ -541,6 +571,18 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
     ) -> ActorCritic[str, np.ndarray, np.ndarray]:
         actor, critic = creer_resnet_actor_critic(obs_space[1], action_space[1], dtype, device)
         suivi.actor_ref = actor
+        # Exporte immédiatement le réseau vierge (step 0) afin que le viewer 3D recharge tout de suite à zéro !
+        sauvegarder_modele(
+            actor,
+            chemin=config.CHEMIN_MODELE,
+            infos={
+                "etiquette": "Départ zéro (step 0)",
+                "phase": 1,
+                "progression_pct": 0.0,
+                "timesteps": 0,
+                "minutes_ecoulees": 0.0,
+            },
+        )
         log_actor_critic_parameter_counts(actor, critic, agent_controller)
         return SeparateActorCritic(actor, critic)
 
@@ -565,12 +607,14 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
                 obs_space_serde_type=PyAnySerdeType.TUPLE((PyAnySerdeType.STRING(), PyAnySerdeType.INT())),
                 action_space_serde_type=PyAnySerdeType.TUPLE((PyAnySerdeType.STRING(), PyAnySerdeType.INT())),
             ),
+            random_seed=seed,
             timestep_limit=1_000_000_000_000,
         ),
         process_config=ProcessConfigModel(n_proc=nb_arenes),
         agent_controller_config=PPOAgentControllerConfigModel(
             run_name=run_name,
             run_suffix="",
+            random_seed=seed,
             timesteps_per_iteration=config.TIMESTEPS_PAR_ITERATION,
             save_every_ts=config.SAVE_CHECKPOINT_EVERY_TS,
             checkpoint_load_folder=None,  # Départ garanti de zéro !
