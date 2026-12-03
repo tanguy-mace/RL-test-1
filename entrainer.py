@@ -371,6 +371,7 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
     def __init__(self, duree_minutes: float, run_name: str, phase_forcee: Optional[int] = None) -> None:
         super().__init__()
         self.duree_sec = max(6.0, duree_minutes * 60.0)
+        self.pfsp_intervalle_sec = max(config.PFSP_SNAPSHOT_TOUTES_LES_MIN * 60.0, self.duree_sec / 24.0)
         self.phase_forcee = phase_forcee
         self.t_debut = time.monotonic()
         self.t_dernier_export = self.t_debut
@@ -474,11 +475,11 @@ class SuiviCurriculum1v1(PPOMetricsLogger):
             _ecrire_etat_curriculum(prog, phase, nom_phase, self.derniers_steps)
             print(f"\n=== TRANSITION CURRICULUM -> {nom_phase} ===", flush=True)
 
-        # Ajout périodique au pool PFSP
+        # Ajout périodique au pool PFSP (adapté automatiquement aux runs multi-jours)
         if (
             self.controller_ref is not None
             and self.actor_ref is not None
-            and time.monotonic() - self.t_dernier_snapshot_pfsp >= config.PFSP_SNAPSHOT_TOUTES_LES_MIN * 60.0
+            and time.monotonic() - self.t_dernier_snapshot_pfsp >= self.pfsp_intervalle_sec
         ):
             self.t_dernier_snapshot_pfsp = time.monotonic()
             self.controller_ref.ajouter_snapshot_pool(self.actor_ref.net, self.derniers_steps)
@@ -564,7 +565,7 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
                 obs_space_serde_type=PyAnySerdeType.TUPLE((PyAnySerdeType.STRING(), PyAnySerdeType.INT())),
                 action_space_serde_type=PyAnySerdeType.TUPLE((PyAnySerdeType.STRING(), PyAnySerdeType.INT())),
             ),
-            timestep_limit=10_000_000_000,
+            timestep_limit=1_000_000_000_000,
         ),
         process_config=ProcessConfigModel(n_proc=nb_arenes),
         agent_controller_config=PPOAgentControllerConfigModel(
@@ -603,7 +604,7 @@ def entrainer(nb_arenes: int, duree_minutes: float, run_name: str, phase_forcee:
         f"  Arènes     : {nb_arenes} matchs 1v1 ({nb_arenes * 2} voitures) | Device : {device_str}\n"
         f"  Réseau     : ResNet-MLP {TAILLE_OBSERVATION}D -> {config.RESNET_BLOCS}×Bloc({config.RESNET_DIM}) LayerNorm+SiLU -> {NB_ACTIONS} actions (+stalls)\n"
         f"  PPO / GAE  : gamma={config.GAE_GAMMA}, batch={config.BATCH_SIZE:,}, LR {config.LR_DEBUT:.0e}->{config.LR_FIN:.0e}, Ent {config.ENTROPY_DEBUT}->{config.ENTROPY_FIN}\n"
-        f"  Adversaires: 69% self-play | 25% pool PFSP (max {config.PFSP_TAILLE_POOL}) | 6% bot chaser\n"
+        f"  Adversaires: 69% self-play | 25% pool PFSP (max {config.PFSP_TAILLE_POOL}, snapshot/{suivi.pfsp_intervalle_sec / 60.0:.0f}m) | 6% bot chaser\n"
         f"  Export 3D  : {config.CHEMIN_MODELE} (départ de zéro)\n",
         flush=True,
     )

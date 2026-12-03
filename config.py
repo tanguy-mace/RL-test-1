@@ -58,11 +58,11 @@ PFSP_SNAPSHOT_TOUTES_LES_MIN = 15.0   # Ajoute un snapshot au pool toutes les 15
 # --- Curriculum Progressif (5 phases × 20 % = 1 h chacune sur 5 h, rampe douce) ---
 RAMPE_TRANSITION = 0.05               # Rampe douce 0 -> 1 sur 5 % de la durée (évite les chocs critic)
 PHASES_CURRICULUM = (
-    (0.00, 0.20, 1, "Phase 1/5 (0-20% | 0h-1h) : Fondamentaux 1v1 (Buts, Défense, Boost, Rythme)"),
-    (0.20, 0.40, 2, "Phase 2/5 (20-40% | 1h-2h) : + Vitesse du but & Air time offensif + Drills"),
-    (0.40, 0.60, 3, "Phase 3/5 (40-60% | 2h-3h) : + Rotations 360° & Touches aériennes"),
-    (0.60, 0.80, 4, "Phase 4/5 (60-80% | 3h-4h) : + Flip Resets (4 roues en plein air + stalls)"),
-    (0.80, 1.01, 5, "Phase 5/5 (80-100% | 4h-5h) : + Multi-axes aériens (Pitch/Yaw/Roll)"),
+    (0.00, 0.20, 1, "Phase 1/5 (0-20%) : Fondamentaux 1v1 (Buts, Défense, Boost, Rythme)"),
+    (0.20, 0.40, 2, "Phase 2/5 (20-40%) : + Vitesse du but & Air time offensif + Drills"),
+    (0.40, 0.60, 3, "Phase 3/5 (40-60%) : + Rotations 360° & Touches aériennes"),
+    (0.60, 0.80, 4, "Phase 4/5 (60-80%) : + Flip Resets (4 roues en plein air + stalls)"),
+    (0.80, 1.01, 5, "Phase 5/5 (80-100%) : + Multi-axes aériens (Pitch/Yaw/Roll)"),
 )
 
 # --- Paramètres physiques de détection mécanique ---
